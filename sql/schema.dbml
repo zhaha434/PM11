@@ -1,0 +1,171 @@
+// База данных учёта входящих обращений (лидов), клиентских брифов,
+// воронки продаж и SLA-контроля заявок ООО «Хинт Медиа» (SQLite 3, 3НФ)
+// Совместимо с dbdiagram.io (DBML 2.x)
+
+Project hint_media_db {
+  database_type: 'SQLite'
+  Note: 'Реляционная БД (16 таблиц, 10 индексов, 6 представлений, 8 триггеров, RBAC/RLS)'
+}
+
+Table departments {
+  department_id integer [pk, increment]
+  dept_code text [not null, unique]
+  dept_name text [not null, unique]
+  head_email text [not null]
+}
+
+Table roles {
+  role_id integer [pk, increment]
+  role_code text [not null, unique]
+  role_title text [not null]
+  description text [not null]
+  max_sessions integer [not null, default: 3]
+}
+
+Table permissions {
+  permission_id integer [pk, increment]
+  object_name text [not null]
+  action_type text [not null]
+  description text [not null]
+  indexes { (object_name, action_type) [unique] }
+}
+
+Table role_permissions {
+  role_id integer [pk, ref: > roles.role_id, note: 'ON UPDATE CASCADE ON DELETE CASCADE']
+  permission_id integer [pk, ref: > permissions.permission_id, note: 'ON UPDATE CASCADE ON DELETE CASCADE']
+  granted_at text [not null]
+  granted_by text [not null, default: 'system_init']
+}
+
+Table network_resources {
+  resource_id integer [pk, increment]
+  resource_code text [not null, unique]
+  resource_type text [not null]
+  unc_or_uri text [not null, unique]
+  vlan_segment text [not null]
+  is_encrypted integer [not null, default: 1]
+}
+
+Table resource_acl {
+  role_id integer [pk, ref: > roles.role_id, note: 'ON UPDATE CASCADE ON DELETE CASCADE']
+  resource_id integer [pk, ref: > network_resources.resource_id, note: 'ON UPDATE CASCADE ON DELETE CASCADE']
+  access_level text [not null]
+  updated_at text [not null]
+}
+
+Table employees {
+  employee_id integer [pk, increment]
+  login text [not null, unique]
+  full_name text [not null]
+  email text [not null, unique]
+  department_id integer [not null, ref: > departments.department_id, note: 'ON DELETE RESTRICT']
+  role_id integer [not null, ref: > roles.role_id, note: 'ON DELETE RESTRICT']
+  password_hash text [not null]
+  password_salt text [not null]
+  failed_attempts integer [not null, default: 0]
+  is_locked integer [not null, default: 0]
+  is_active integer [not null, default: 1]
+  expires_at text [not null]
+  created_at text [not null]
+}
+
+Table mail_servers {
+  server_id integer [pk, increment]
+  server_code text [not null, unique]
+  smtp_host text [not null, unique]
+  smtp_port integer [not null]
+  use_tls integer [not null, default: 1]
+  sender_domain text [not null]
+  status text [not null, default: 'active']
+  registered_by integer [ref: > employees.employee_id, note: 'ON DELETE SET NULL']
+  registered_at text [not null]
+}
+
+Table mail_queue {
+  mail_id integer [pk, increment]
+  server_id integer [not null, ref: > mail_servers.server_id, note: 'ON DELETE RESTRICT']
+  recipient_email text [not null]
+  subject text [not null]
+  body_text text [not null]
+  queue_status text [not null, default: 'queued']
+  created_at text [not null]
+}
+
+Table lead_sources {
+  source_id integer [pk, increment]
+  source_code text [not null, unique]
+  source_name text [not null, unique]
+  channel_group text [not null]
+  avg_cpl_rub real [not null, default: 0.0]
+}
+
+Table sla_policies {
+  sla_id integer [pk, increment]
+  priority text [not null, unique]
+  response_min integer [not null]
+  escalation_min integer [not null]
+  notify_head integer [not null, default: 1]
+}
+
+Table clients {
+  client_id integer [pk, increment]
+  company_name text [not null]
+  inn text [not null, unique]
+  industry text [not null]
+  contact_person text [not null]
+  contact_phone text [not null]
+  contact_email text [not null]
+  created_at text [not null]
+}
+
+Table leads {
+  lead_id integer [pk, increment]
+  lead_code text [not null, unique]
+  client_id integer [not null, ref: > clients.client_id, note: 'ON DELETE RESTRICT']
+  source_id integer [not null, ref: > lead_sources.source_id, note: 'ON DELETE RESTRICT']
+  manager_id integer [not null, ref: > employees.employee_id, note: 'ON DELETE RESTRICT']
+  priority text [not null, default: 'normal', ref: > sla_policies.priority, note: 'ON DELETE RESTRICT']
+  stage text [not null, default: 'new']
+  expected_budget_rub real [not null]
+  created_at text [not null]
+  sla_deadline_at text
+  first_response_at text
+  closed_at text
+  loss_reason text
+}
+
+Table client_briefs {
+  brief_id integer [pk, increment]
+  lead_id integer [not null, unique, ref: - leads.lead_id, note: '1:0..1 ON DELETE CASCADE']
+  brief_title text [not null]
+  target_kpi text [not null]
+  target_channels text [not null]
+  approved_budget real [not null]
+  resource_id integer [not null, ref: > network_resources.resource_id, note: 'ON DELETE RESTRICT']
+  file_rel_path text [not null]
+  approval_status text [not null, default: 'draft']
+  updated_at text [not null]
+}
+
+Table lead_stage_history {
+  history_id integer [pk, increment]
+  lead_id integer [not null, ref: > leads.lead_id, note: 'ON DELETE CASCADE']
+  old_stage text
+  new_stage text [not null]
+  changed_by text [not null, default: 'system']
+  changed_at text [not null]
+  comment text
+}
+
+// Автономный неизменяемый журнал безопасности (намеренно без внешних ключей)
+Table audit_log {
+  audit_id integer [pk, increment]
+  event_time text [not null]
+  actor_login text [not null]
+  action_code text [not null]
+  target_table text [not null]
+  target_pk text [not null]
+  severity text [not null, default: 'INFO']
+  details text [not null]
+  Note: 'Защищён триггерами trg_audit_no_update и trg_audit_no_delete'
+}
